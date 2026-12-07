@@ -4,6 +4,7 @@ Option Explicit
 ' 감사 조회서 회수 관리 트래커 (Audit Confirmation Tracker) - Local Excel VBA
 ' ----------------------------------------------------------------------------
 ' 적용 위치: MS Excel VBA 편집기(Alt + F11) -> [ThisWorkbook] 코드 창
+' 저장 형식: Excel 매크로 사용 통합 문서 (*.xlsm)
 ' 설계 목적: 외부 클라우드 사용이 제한되는 감사 현장에서 고객사 데이터를
 '           외부 통신 없는 로컬 Excel 환경에서 동일하게 통제·운영하기 위한 이식 코드
 '
@@ -14,7 +15,8 @@ Option Explicit
 '    - 차이금액 발생: 2_미소명리스트로 이동
 ' 3. 2_미소명리스트에서 소명완료 체크 시 3_소명완료리스트로 이동
 ' 4. 이동된 시트에서 체크 해제 시 직전 단계 시트로 자동 복귀(Rollback)
-' 5. Excel 구버전 호환성 확보:
+' 5. 회수 완료 시트(2·3·4번)에서 장부금액(F열) 또는 회신금액(G열) 수정 시 상태 자동 재검증 및 재분류
+' 6. Excel 구버전 호환성 확보:
 '    - J·K열 셀 더블클릭으로 TRUE/FALSE 상태 토글 지원 (M365 체크박스 동시 호환)
 '    - VBA 수식 삽입 시 _xlfn 오류 방지를 위해 범용 INDEX/MATCH 함수 사용
 ' ============================================================================
@@ -60,6 +62,14 @@ Private Sub Workbook_SheetChange(ByVal Sh As Object, ByVal Target As Range)
     confId = Trim(CStr(Sh.Cells(rowIdx, 1).Value))
     If confId = "" Then Exit Sub
 
+    ' 2. 회수 완료 시트(2·3·4번)에서 장부금액(F열=6) 또는 회신금액(G열=7) 수정 시 상태 재검증
+    If IsReturnedSheet(Sh.Name) And (colIdx = 6 Or colIdx = 7) Then
+        Application.EnableEvents = False
+        Application.ScreenUpdating = False
+        RevalidateAmountEdit Sh, rowIdx, colIdx, confId
+        GoTo Cleanup
+    End If
+
     If IsError(Target.Value) Then Exit Sub
     Dim isTrue As Boolean
     Dim isFalse As Boolean
@@ -70,13 +80,13 @@ Private Sub Workbook_SheetChange(ByVal Sh As Object, ByVal Target As Range)
     Application.EnableEvents = False
     Application.ScreenUpdating = False
 
-    ' 2. [1_조회서리스트]에서 회수완료(J열=10) 체크 시
+    ' 3. [1_조회서리스트]에서 회수완료(J열=10) 체크 시
     If Sh.Name = "1_조회서리스트" And colIdx = 10 And isTrue Then
         Dim replyVal As Variant
         replyVal = Sh.Cells(rowIdx, 7).Value ' G열: 회신금액
 
         ' 회신금액이 비어 있거나 숫자가 아니면 체크를 취소하고 경고 메시지 출력
-        If IsEmpty(replyVal) Or Trim(CStr(replyVal)) = "" Or Not IsNumeric(replyVal) Then
+        If Not IsValidNumber(replyVal) Then
             Target.Value = False
             Application.ScreenUpdating = True
             MsgBox "회신금액이 존재해야 회신체크 가능합니다.", vbExclamation, "입력 오류"
@@ -85,7 +95,7 @@ Private Sub Workbook_SheetChange(ByVal Sh As Object, ByVal Target As Range)
 
         Dim bookAmt As Double
         Dim replyAmt As Double
-        bookAmt = IIf(IsNumeric(Sh.Cells(rowIdx, 6).Value), CDbl(Sh.Cells(rowIdx, 6).Value), 0)
+        bookAmt = IIf(IsValidNumber(Sh.Cells(rowIdx, 6).Value), CDbl(Sh.Cells(rowIdx, 6).Value), 0)
         replyAmt = CDbl(replyVal)
 
         If (bookAmt - replyAmt) = 0 Then
@@ -96,7 +106,7 @@ Private Sub Workbook_SheetChange(ByVal Sh As Object, ByVal Target As Range)
         GoTo Cleanup
     End If
 
-    ' 3. [2_미소명리스트]에서의 체크박스 동작
+    ' 4. [2_미소명리스트]에서의 체크박스 동작
     If Sh.Name = "2_미소명리스트" Then
         If colIdx = 11 And isTrue Then
             MoveRowToSheet Sh, rowIdx, "3_소명완료리스트", True, True
@@ -107,7 +117,7 @@ Private Sub Workbook_SheetChange(ByVal Sh As Object, ByVal Target As Range)
         End If
     End If
 
-    ' 4. [3_소명완료리스트]에서의 체크 해제 복귀 동작
+    ' 5. [3_소명완료리스트]에서의 체크 해제 복귀 동작
     If Sh.Name = "3_소명완료리스트" Then
         If colIdx = 11 And isFalse Then
             MoveRowToSheet Sh, rowIdx, "2_미소명리스트", True, False
@@ -118,7 +128,7 @@ Private Sub Workbook_SheetChange(ByVal Sh As Object, ByVal Target As Range)
         End If
     End If
 
-    ' 5. [4_정상회수리스트]에서 회수완료(J열=10) 체크 해제 -> 1_조회서리스트로 복귀
+    ' 6. [4_정상회수리스트]에서 회수완료(J열=10) 체크 해제 -> 1_조회서리스트로 복귀
     If Sh.Name = "4_정상회수리스트" And colIdx = 10 And isFalse Then
         MoveRowToSheet Sh, rowIdx, "1_조회서리스트", False, False
         GoTo Cleanup
@@ -127,6 +137,52 @@ Private Sub Workbook_SheetChange(ByVal Sh As Object, ByVal Target As Range)
 Cleanup:
     Application.EnableEvents = True
     Application.ScreenUpdating = True
+End Sub
+
+' ----------------------------------------------------------------------------
+' 회수 완료 시트(2·3·4번)에서 장부금액/회신금액 수정 시 상태 자동 재검증 및 재분류
+' ----------------------------------------------------------------------------
+Private Sub RevalidateAmountEdit(ByVal ws As Worksheet, ByVal rowIdx As Long, _
+                                 ByVal colIdx As Long, ByVal confId As String)
+    Dim bookVal As Variant
+    Dim replyVal As Variant
+    bookVal = ws.Cells(rowIdx, 6).Value
+    replyVal = ws.Cells(rowIdx, 7).Value
+
+    ' 회신금액이 삭제되었거나 유효한 숫자가 아닌 경우 -> 1_조회서리스트로 복귀
+    If Not IsValidNumber(replyVal) Then
+        MoveRowToSheet ws, rowIdx, "1_조회서리스트", False, False
+        Application.ScreenUpdating = True
+        MsgBox confId & " 회신금액 누락으로 1_조회서리스트로 복귀되었습니다.", vbInformation, "상태 재검증"
+        Exit Sub
+    End If
+
+    ' 장부금액이 비어 있거나 숫자가 아닌 경우 오분류 방지
+    If Not IsValidNumber(bookVal) Then
+        Application.ScreenUpdating = True
+        MsgBox "장부금액은 숫자로 입력해야 합니다.", vbExclamation, "입력 오류"
+        Exit Sub
+    End If
+
+    Dim diffAmt As Double
+    diffAmt = CDbl(bookVal) - CDbl(replyVal)
+
+    If diffAmt = 0 Then
+        If ws.Name <> "4_정상회수리스트" Then
+            MoveRowToSheet ws, rowIdx, "4_정상회수리스트", True, False
+            Exit Sub
+        End If
+    Else
+        If ws.Name = "4_정상회수리스트" Or ws.Name = "3_소명완료리스트" Then
+            MoveRowToSheet ws, rowIdx, "2_미소명리스트", True, False
+            Exit Sub
+        End If
+    End If
+
+    ' 동일 시트에 유지되는 경우, 장부금액 수정 및 금액 내림차순 정렬 상태라면 정렬 갱신
+    If colIdx = 6 And Trim(CStr(ws.Range("B1").Value)) = "금액 내림차순" Then
+        SortQueueSheet ws
+    End If
 End Sub
 
 ' ----------------------------------------------------------------------------
@@ -233,7 +289,7 @@ Private Sub ApplyRowFormulasAndFormats(ByVal ws As Worksheet, ByVal r As Long)
 End Sub
 
 ' ----------------------------------------------------------------------------
-' 헬퍼 함수: 시트 유형 판별 및 마지막 데이터 행 번호 조회
+' 헬퍼 함수: 시트 유형 판별, 숫자 유효성 검증 및 마지막 데이터 행 번호 조회
 ' ----------------------------------------------------------------------------
 Private Function IsQueueSheet(ByVal sheetName As String) As Boolean
     Select Case sheetName
@@ -246,6 +302,27 @@ End Function
 
 Private Function IsResolutionSheet(ByVal sheetName As String) As Boolean
     IsResolutionSheet = (sheetName = "2_미소명리스트" Or sheetName = "3_소명완료리스트")
+End Function
+
+Private Function IsReturnedSheet(ByVal sheetName As String) As Boolean
+    Select Case sheetName
+        Case "2_미소명리스트", "3_소명완료리스트", "4_정상회수리스트"
+            IsReturnedSheet = True
+        Case Else
+            IsReturnedSheet = False
+    End Select
+End Function
+
+Private Function IsValidNumber(ByVal v As Variant) As Boolean
+    If IsEmpty(v) Or IsError(v) Or VarType(v) = vbBoolean Then
+        IsValidNumber = False
+        Exit Function
+    End If
+    If Trim(CStr(v)) = "" Then
+        IsValidNumber = False
+        Exit Function
+    End If
+    IsValidNumber = IsNumeric(v)
 End Function
 
 Private Function GetLastDataRow(ByVal ws As Worksheet) As Long
