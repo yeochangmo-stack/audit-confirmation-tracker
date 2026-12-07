@@ -4,6 +4,8 @@
 
 > **시트 바로가기:** [감사 조회서 회수 관리 트래커 (Google Sheets)](https://docs.google.com/spreadsheets/d/1mMylgrTBlPo8ojjPkCjY1PkazMo0WMrRg_DwH2s8vfo/edit?gid=0#gid=0)  
 > *(※ 본 프로젝트에 포함된 모든 거래처 및 금액 정보는 가상의 테스트 데이터입니다.)*
+![Uploading 오류차단.gif…]()     ![Uploading 탭자동이동.gif…]()
+
 
 ---
 
